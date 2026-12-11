@@ -1,7 +1,71 @@
 ---
-title: "Forecasting Employment at U.S. Public Universities"
+title: "Forecasting Employment at U.S. State-Government Education Institutions"
 subtitle: "EC 522 Forecasting Project, Fall 2026"
 author: "Sijie Liu"
 date: "December 2026"
 format: pdf
+execute:
+  echo: false
+  warning: false
+  message: false
 ---
+
+# Executive Summary
+
+### **Forecast Problem**
+
+
+### **Forecast**
+
+
+### **Uncertainty**
+
+
+### **Recommended Model**
+
+
+### **Main Caveat**
+
+
+
+\newpage
+
+# Main Report
+
+### **Forecast Problem**
+
+
+### **Data**
+
+
+### **Models**
+
+
+### **Evaluation Results**
+
+
+### **The Final Forecast**
+
+
+
+\newpage
+
+# Technical Appendix
+
+### **Model Details**
+
+
+### **Estimated Parameters**
+
+
+### **Tuning Choices**
+
+
+### **Robustness Check: TS-CV Using Real-time Vintage Data**
+
+
+
+
+
+
+

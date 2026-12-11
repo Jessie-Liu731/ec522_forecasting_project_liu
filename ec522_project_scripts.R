@@ -690,5 +690,60 @@ for (hh in c(1, 12)) {
 }
 
 
+##################### final forecats #####################
+
+### point and interval forecasts from ARIMA model using the full sample
+
+fc_final <- fit_uni |>
+  select(arima) |>
+  forecast(h = 12)
+
+final_tbl <- fc_final |>
+  as_tibble() |>
+  mutate(h = row_number()) |>
+  transmute(Month, h, fc = .mean,
+            lo80 = quantile(emp, 0.10),  hi80 = quantile(emp, 0.90),
+            lo95 = quantile(emp, 0.025), hi95 = quantile(emp, 0.975))
+
+final_tbl |> 
+  kable(digits = 1)
+
+
+### intervals from bootstrapping errors (h = 1 and h = 12)
+
+cv_rmse <- cv |>
+  filter(model == "arima") |>
+  group_by(h) |>
+  summarise(rmse = sqrt(mean(e^2)))
+cv_rmse
+
+final_tbl |>
+  filter(h %in% c(1, 12)) |>
+  left_join(cv_rmse, by = "h") |>
+  transmute(Month, h, fc,
+            cv_lo80 = fc - 1.28 * rmse, cv_hi80 = fc + 1.28 * rmse,
+            cv_lo95 = fc - 1.96 * rmse, cv_hi95 = fc + 1.96 * rmse) |>
+  kable(digits = 1)
+
+
+### plot the final forecasts
+
+fc_final |>
+  autoplot(full |> filter(year(Month) >= 2019), level = c(80, 95)) +
+  labs(title = "Forecast of state-government education employment (NSA)",
+       subtitle = "Seasonal ARIMA, Nov 2026 - Oct 2027",
+       x = NULL, y = "Thousands of jobs")
+
+
+### a real out-of-sample check: the November 2026 data (not available at the time of the forecast analysis)
+
+nov <- tibble(Month = yearmonth("2026 Nov"), emp = 2785.2)
+
+final_tbl |>
+  filter(h == 1) |>
+  left_join(nov |> select(Month, actual = emp), by = "Month") |>
+  transmute(Month, forecast = fc, actual, error = actual - fc,
+            lo80, hi80, inside_80 = actual >= lo80 & actual <= hi80) |>
+  kable(digits = 1)
 
 
