@@ -221,7 +221,7 @@
 
 library(tidyverse)
 library(fpp3)
-
+library(knitr)
 
 ### read in data for target variable
 
@@ -292,18 +292,39 @@ jolts   <- read_csv("data/processed/jolts.csv")
 nih     <- read_csv("data/processed/nih.csv")      
 tax     <- read_csv("data/processed/tax.csv")     
 unrate  <- read_csv("data/processed/unemprate.csv")  
-fredmd  <- read_csv("data/processed/fredmd_transformed.csv")
+fredmd_v <- read_csv("data/processed/fredmd_vintages.csv.gz",
+                     col_types = cols(vintage = "c"))
+
+
+### fill in unemployment rate in Oct 2025 due to federal shutdown
+
+unrate <- unrate |>
+  complete(date = seq(min(date), max(date), by = "month")) |>
+  mutate(unrate = if_else(is.na(unrate), (lag(unrate) + lead(unrate)) / 2, unrate))
 
 
 ### create principle components from FRED-MD
 
-fm <- fredmd |> filter(date >= as.Date("2001-01-01"))
-fm <- fm[, colSums(is.na(fm)) == 0]
-ncol(fm) - 1
-pc <- fm |> select(-date) |> scale() |> prcomp()
-summary(pc)$importance[, 1:5] 
+fm <- fredmd_v |>
+  filter(vintage == max(vintage), date >= as.Date("2001-01-01")) |>
+  select(date, series, value) |>
+  pivot_wider(names_from = series, values_from = value) |>
+  arrange(date)
+fm <- fm[, colMeans(is.na(fm)) < 0.1]
+ncol(fm) - 1                                  
+
+std_fill <- function(Z) {                   
+  X <- scale(Z)
+  X[is.na(X)] <- 0
+  X
+}
+
+pc <- fm |> select(-date) |> std_fill() |> prcomp()
+summary(pc)$importance[, 1:5]             
+
 factors <- tibble(date = fm$date,
                   F1 = pc$x[, 1], F2 = pc$x[, 2], F3 = pc$x[, 3])
+
 
 ### create a tsibble with all varaibles
 
@@ -389,4 +410,135 @@ fit_dir |> select(fa_h1)    |> report()
 fit_dir |> select(fa_h12)   |> report()
 
 glance(fit_dir) |> select(.model, adj_r_squared, AICc)
+
+
+################## TS-CV evaluation ######################
+
+### define the evaluation period
+
+eval_start <- yearmonth("2021 Sep")
+
+### SNAIVE and ARIMA: stretched tsibble with 1-month step and 12-month initial training period
+
+init <- which(full$Month == eval_start) - 12
+
+cv_uni <- full |>
+  select(Month, emp) |>
+  stretch_tsibble(.init = init, .step = 1) |>
+  filter(.id < max(.id)) |>
+  model(snaive = SNAIVE(log(emp)),
+        arima  = ARIMA(log(emp))) |>
+  forecast(h = 12) |>
+  group_by(.id, .model) |> mutate(h = row_number()) |> ungroup() |>
+  as_fable(response = "emp", distribution = emp)
+
+uni_fc <- cv_uni |>
+  as_tibble() |>
+  filter(h %in% c(1, 12), Month >= eval_start, Month <= max(full$Month)) |>
+  transmute(Month, h, model = .model, fc = .mean,
+            lo80 = quantile(emp, 0.10),  hi80 = quantile(emp, 0.90),
+            lo95 = quantile(emp, 0.025), hi95 = quantile(emp, 0.975))
+
+### ARDL and FA-AR: loop over origins with lm()
+
+f_ardl <- list(
+  h1  = y ~ y_h1 + private_g_h1 + hire_d_h1 + open_d_h1 + quit_d_h1 +
+    layoff_d_h1 + nih_g_h1 + tax_g_h1 + unrate_d_h1 + covid,
+  h12 = y ~ y_h12 + private_g_h12 + hire_d_h12 + open_d_h12 + quit_d_h12 +
+    layoff_d_h12 + nih_g_h12 + tax_g_h12 + unrate_d_h12 + covid)
+
+f_fa <- list(
+  h1  = y ~ y_h1 + F1_h1 + F2_h1 + F3_h1 + covid,
+  h12 = y ~ y_h12 + F1_h12 + F2_h12 + F3_h12 + covid)
+
+d <- as_tibble(full)
+Z <- fm |> select(-date) |> as.matrix()
+origins <- which(d$Month == eval_start - 12):(nrow(d) - 1)
+
+dir_fc <- NULL
+for (t0 in origins) {
+  
+  # factors with FRED-MD data through the month before the origin
+  keep <- fm$date < d$date[t0]
+  pc_T <- prcomp(std_fill(Z[keep, ]))$x[, 1:3]
+  F_T  <- tibble(date = fm$date[keep], F1 = pc_T[, 1], F2 = pc_T[, 2], F3 = pc_T[, 3])
+  
+  d_T <- d |>
+    select(-starts_with("F")) |>
+    left_join(F_T, by = "date") |>
+    mutate(across(c(F1, F2, F3), ~ lag(.x, 2),  .names = "{.col}_h1"),
+           across(c(F1, F2, F3), ~ lag(.x, 13), .names = "{.col}_h12"))
+  
+  for (h in c(1, 12)) {
+    tgt <- t0 + h
+    if (tgt > nrow(d) || d$Month[tgt] < eval_start) next
+    
+    for (m in c("ardl", "fa")) {
+      fml   <- if (m == "ardl") f_ardl[[paste0("h", h)]] else f_fa[[paste0("h", h)]]
+      fit_m <- lm(fml, data = d_T[1:t0, ])
+      y_hat <- predict(fit_m, d_T[tgt, ])
+      s     <- sigma(fit_m)
+      base  <- d$emp[tgt - 12]            # same month last year, known at t0
+      
+      dir_fc <- bind_rows(dir_fc, tibble(
+        Month = d$Month[tgt], h = h, model = m,
+        fc   = base * exp(y_hat),
+        lo80 = base * exp(y_hat - 1.28 * s), hi80 = base * exp(y_hat + 1.28 * s),
+        lo95 = base * exp(y_hat - 1.96 * s), hi95 = base * exp(y_hat + 1.96 * s)))
+    }
+  }
+}
+
+### forecasts and errors
+
+cv <- bind_rows(uni_fc, dir_fc) |>
+  left_join(d |> select(Month, actual = emp), by = "Month") |>
+  mutate(e = actual - fc)
+
+cv |> count(h, model)
+
+### RMSE and MAE
+
+cv |>
+  group_by(h, model) |>
+  summarise(RMSE = sqrt(mean(e^2)), MAE = mean(abs(e)), .groups = "drop") |>
+  arrange(h, RMSE) |>
+  kable(digits = 1)
+
+### DM-test
+
+errs <- cv |>
+  select(Month, h, model, e) |>
+  pivot_wider(names_from = model, values_from = e)
+
+dm <- NULL
+for (hh in c(1, 12)) {
+  eh <- errs |> filter(h == hh)
+  for (m in c("arima", "ardl", "fa")) {
+    test <- forecast::dm.test(eh[[m]], eh$snaive, h = hh, power = 2,
+                              varestimator = "bartlett")
+    dm <- bind_rows(dm, tibble(h = hh, model = m,
+                               DM = test$statistic, p_value = test$p.value))
+  }
+}
+dm |> kable(digits = 3)
+
+### plot forecast errors
+
+cv |>
+  mutate(h = paste0("h = ", h)) |>
+  ggplot(aes(x = Month, y = e, colour = model)) +
+  geom_line() +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  facet_wrap(~ h, ncol = 1) +
+  labs(title = "Forecast errors over the evaluation period",
+       x = NULL, y = "Actual minus forecast (thousands of jobs)")
+
+# RMSE by calendar year, to back up the figure
+cv |>
+  mutate(year = year(Month)) |>
+  group_by(h, model, year) |>
+  summarise(RMSE = sqrt(mean(e^2)), .groups = "drop") |>
+  pivot_wider(names_from = year, values_from = RMSE) |>
+  kable(digits = 1)
 
