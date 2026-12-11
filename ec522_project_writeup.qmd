@@ -1,0 +1,7 @@
+---
+title: "Forecasting Employment at U.S. Public Universities"
+subtitle: "EC 522 Forecasting Project, Fall 2026"
+author: "Sijie Liu"
+date: "December 2026"
+format: pdf
+---

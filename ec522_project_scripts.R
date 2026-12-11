@@ -1,4 +1,4 @@
-# ### data processing ###
+# ####################### raw data processing #######################
 # 
 # library(tidyverse)
 # library(readxl)
@@ -222,6 +222,8 @@
 library(tidyverse)
 library(fpp3)
 library(knitr)
+library(forecast)
+
 
 ### read in data for target variable
 
@@ -422,15 +424,20 @@ eval_start <- yearmonth("2021 Sep")
 
 init <- which(full$Month == eval_start) - 12
 
-cv_uni <- full |>
-  select(Month, emp) |>
-  stretch_tsibble(.init = init, .step = 1) |>
-  filter(.id < max(.id)) |>
-  model(snaive = SNAIVE(log(emp)),
-        arima  = ARIMA(log(emp))) |>
-  forecast(h = 12) |>
-  group_by(.id, .model) |> mutate(h = row_number()) |> ungroup() |>
-  as_fable(response = "emp", distribution = emp)
+if (file.exists("results/cv_uni.rds")) {
+  cv_uni <- readRDS("results/cv_uni.rds")
+} else {
+  cv_uni <- full |>
+    select(Month, emp) |>
+    stretch_tsibble(.init = init, .step = 1) |>
+    filter(.id < max(.id)) |>
+    model(snaive = SNAIVE(log(emp)),
+          arima  = ARIMA(log(emp))) |>
+    forecast(h = 12) |>
+    group_by(.id, .model) |> mutate(h = row_number()) |> ungroup() |>
+    as_fable(response = "emp", distribution = emp)
+  saveRDS(cv_uni, "results/cv_uni.rds")
+}
 
 uni_fc <- cv_uni |>
   as_tibble() |>
@@ -515,13 +522,14 @@ dm <- NULL
 for (hh in c(1, 12)) {
   eh <- errs |> filter(h == hh)
   for (m in c("arima", "ardl", "fa")) {
-    test <- forecast::dm.test(eh[[m]], eh$snaive, h = hh, power = 2,
+    test <- dm.test(eh[[m]], eh$snaive, h = hh, power = 2,
                               varestimator = "bartlett")
     dm <- bind_rows(dm, tibble(h = hh, model = m,
                                DM = test$statistic, p_value = test$p.value))
   }
 }
 dm |> kable(digits = 3)
+
 
 ### plot forecast errors
 
@@ -541,4 +549,146 @@ cv |>
   summarise(RMSE = sqrt(mean(e^2)), .groups = "drop") |>
   pivot_wider(names_from = year, values_from = RMSE) |>
   kable(digits = 1)
+
+
+# evaluation of interval forecasts
+
+cv |>
+  group_by(h, model) |>
+  summarise(coverage_80 = mean(actual >= lo80 & actual <= hi80),
+            coverage_95 = mean(actual >= lo95 & actual <= hi95),
+            .groups = "drop") |>
+  kable(digits = 2)
+
+
+# forecast combination
+
+errs |> filter(h == 1)  |> select(arima, ardl, fa) |> cor()
+errs |> filter(h == 12) |> select(arima, ardl, fa) |> cor()
+
+errs <- errs |> mutate(combo = (arima + ardl + fa) / 3)
+
+errs |>
+  group_by(h) |>
+  summarise(across(c(snaive, arima, ardl, fa, combo), ~ sqrt(mean(.x^2)))) |>
+  kable(digits = 1)                       # RMSE, including the combination
+
+for (hh in c(1, 12)) {
+  eh <- errs |> filter(h == hh)
+  print(dm.test(eh$combo, eh$snaive, h = hh, power = 2,
+                          varestimator = "bartlett")$p.value)   # combo vs benchmark
+  print(dm.test(eh$combo, eh$arima, h = hh, power = 2,
+                          varestimator = "bartlett")$p.value)   # combo vs ARIMA
+}
+
+
+################# TS-CV evaluation with vintages ######################
+
+
+vint <- read_csv("data/processed/target_vintages.csv")   # origin, vintage, date, emp
+
+rt_origins <- vint |>
+  distinct(origin) |>
+  filter(yearmonth(origin) >= eval_start - 12,
+         yearmonth(origin) <  max(full$Month)) |>
+  arrange(origin) |>
+  pull(origin)
+length(rt_origins)          # Oct 2025 is missing: no release during the shutdown
+
+
+# forecasts from real-time vintages (origin = release date) using SNAIVE and ARIMA
+
+if (file.exists("results/cv_rt.rds")) {
+  cv_rt <- readRDS("results/cv_rt.rds")
+} else {
+  cv_rt <- NULL
+  for (i in seq_along(rt_origins)) {
+    train_o <- vint |>
+      filter(origin == rt_origins[i]) |>
+      transmute(Month = yearmonth(date), emp) |>
+      filter(year(Month) >= 2002) |>
+      as_tsibble(index = Month)
+    
+    fc_o <- train_o |>
+      model(snaive = SNAIVE(log(emp)),
+            arima  = ARIMA(log(emp))) |>
+      forecast(h = 12) |>
+      group_by(.model) |> mutate(h = row_number()) |> ungroup() |>
+      as_tibble() |>
+      filter(h %in% c(1, 12)) |>
+      transmute(Month, h, model = .model, fc = .mean,
+                lo80 = quantile(emp, 0.10), hi80 = quantile(emp, 0.90))
+    
+    cv_rt <- bind_rows(cv_rt, fc_o)
+  }
+  saveRDS(cv_rt, "results/cv_rt.rds")
+}
+
+
+# actual values: latest and first release
+
+first_release <- vint |>
+  filter(date == origin) |>
+  transmute(Month = yearmonth(date), first = emp)
+
+cv_rt <- cv_rt |>
+  filter(Month >= eval_start, Month <= max(full$Month)) |>
+  left_join(d |> select(Month, latest = emp), by = "Month") |>
+  left_join(first_release, by = "Month") |>
+  mutate(e_latest = latest - fc, e_first = first - fc)
+
+cv_rt |> count(h, model)
+
+
+# accuracy: real-time vs. latest
+
+cv_rt |>
+  group_by(h, model) |>
+  summarise(RMSE_vs_latest = sqrt(mean(e_latest^2, na.rm = TRUE)),
+            RMSE_vs_first  = sqrt(mean(e_first^2,  na.rm = TRUE)),
+            MAE_vs_latest  = mean(abs(e_latest), na.rm = TRUE),
+            coverage_80    = mean(latest >= lo80 & latest <= hi80, na.rm = TRUE),
+            .groups = "drop") |>
+  left_join(cv |> filter(model %in% c("snaive", "arima")) |>
+              group_by(h, model) |>
+              summarise(RMSE_main = sqrt(mean(e^2)), .groups = "drop"),
+            by = c("h", "model")) |>
+  kable(digits = 2)
+
+
+
+# DM-test: ARIMA vs. SNAIVE
+
+errs_rt <- cv_rt |>
+  select(Month, h, model, e_latest) |>
+  pivot_wider(names_from = model, values_from = e_latest) |>
+  filter(!is.na(arima), !is.na(snaive))
+
+for (hh in c(1, 12)) {
+  eh <- errs_rt |> filter(h == hh)
+  print(dm.test(eh$arima, eh$snaive, h = hh, power = 2,
+                          varestimator = "bartlett"))
+}
+
+
+# With and without the outlier period
+
+cv_rt |>
+  mutate(period = if_else(Month >= yearmonth("2023 Jan"),
+                          "2023 on", "Sep 2021 - Dec 2022")) |>
+  group_by(h, model, period) |>
+  summarise(RMSE_vs_latest = sqrt(mean(e_latest^2, na.rm = TRUE)),
+            RMSE_vs_first  = sqrt(mean(e_first^2,  na.rm = TRUE)),
+            .groups = "drop") |>
+  arrange(h, period, model) |>
+  kable(digits = 1)
+
+for (hh in c(1, 12)) {
+  eh <- errs_rt |> filter(h == hh, Month >= yearmonth("2023 Jan"))
+  print(dm.test(eh$arima, eh$snaive, h = hh, power = 2,
+                          varestimator = "bartlett"))
+}
+
+
+
 
