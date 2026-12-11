@@ -215,37 +215,9 @@
 # fredmd_vint <- bind_rows(fredmd_vint)
 # 
 # write_csv(fredmd_vint, "data/processed/fredmd_vintages.csv.gz")
-# 
 
 
-# =============================================================================
-# 03_models_cv.R
-# Real-time time-series cross-validation (expanding window), h = 1 and h = 12.
-#
-# Models
-#   snaive : same month last year (benchmark)
-#   arima  : seasonal ARIMA on log employment, with a COVID dummy
-#            (orders chosen by auto.arima each January, re-estimated monthly)
-#   dr     : direct regression of 12-month growth on own growth and sector
-#            predictors (each lagged by its publication lag)
-#   fa     : dr + the first 3 factors of FRED-MD
-#   combo  : average of arima and dr (point forecasts only)
-#
-# Direct regressions forecast the 12-month log growth of employment,
-#   g(t+h) = 100 * [log y(t+h) - log y(t+h-12)],
-# then convert back: y(t+h) = y(t+h-12) * exp(g/100). For h <= 12, y(t+h-12)
-# is known at the origin, so the forecast is "last year's value times
-# predicted growth"; snaive is the special case g = 0.
-#
-# Real time: each origin uses the target vintage that first contained that
-# month, and the state tax, unemployment and FRED-MD vintages published by
-# then. Predictors without vintages use the latest data, lagged by their
-# current publication lag.
-#
-# Output: results/cv_forecasts.csv, results/cv_accuracy.csv, results/cv_dm.csv,
-#         results/publication_lags.csv
-# =============================================================================
-
+################ data exploration and visualization ###############
 
 library(tidyverse)
 library(fpp3)
@@ -253,7 +225,9 @@ library(fpp3)
 
 ### read in data for target variable
 
-emp <- read_csv("data/processed/target.csv") |>
+target <- read_csv("data/processed/target.csv")  
+
+emp <- target |>
   mutate(Month = yearmonth(date)) |>
   as_tsibble(index = Month) |>
   filter(year(Month) >= 2001)
@@ -308,4 +282,111 @@ acf_yoy <- emp |>
 acf_yoy
 
 
+################## model construction ######################
+
+### read in dataset for predictors
+
+covid   <- read_csv("data/processed/covid.csv")     
+private <- read_csv("data/processed/private.csv")  
+jolts   <- read_csv("data/processed/jolts.csv")    
+nih     <- read_csv("data/processed/nih.csv")      
+tax     <- read_csv("data/processed/tax.csv")     
+unrate  <- read_csv("data/processed/unemprate.csv")  
+fredmd  <- read_csv("data/processed/fredmd_transformed.csv")
+
+
+### create principle components from FRED-MD
+
+fm <- fredmd |> filter(date >= as.Date("2001-01-01"))
+fm <- fm[, colSums(is.na(fm)) == 0]
+ncol(fm) - 1
+pc <- fm |> select(-date) |> scale() |> prcomp()
+summary(pc)$importance[, 1:5] 
+factors <- tibble(date = fm$date,
+                  F1 = pc$x[, 1], F2 = pc$x[, 2], F3 = pc$x[, 3])
+
+### create a tsibble with all varaibles
+
+data <- target |>
+  left_join(covid,   by = "date") |>
+  left_join(private, by = "date") |>
+  left_join(jolts,   by = "date") |>
+  left_join(nih,     by = "date") |>
+  left_join(tax,     by = "date") |>
+  left_join(unrate,  by = "date") |>
+  left_join(factors, by = "date") |>
+  mutate(Month = yearmonth(date)) |>
+  as_tsibble(index = Month)
+
+
+### seasonal differences to remove trend and seasonality for ARIMA and ARDL model
+
+data <- data |>
+  mutate(y         = difference(log(emp), 12),
+         private_g = difference(log(private), 12),
+         hire_d    = difference(jolts_hi, 12),
+         open_d    = difference(jolts_jo, 12),
+         quit_d    = difference(jolts_qu, 12),
+         layoff_d  = difference(jolts_ld, 12),
+         nih_g     = difference(log_nih_12m, 12),
+         tax_g     = difference(log_tax, 12),
+         unrate_d  = difference(unrate, 12))
+
+
+### publication lags
+
+pub_lags <- data |>
+  as_tibble() |>
+  summarise(across(c(emp, unrate, private, jolts_hi, F1, log_nih_12m, log_tax),
+                   ~ max(Month[!is.na(.x)]))) |>
+  pivot_longer(everything(), names_to = "series", values_to = "last_month") |>
+  mutate(pub_lag = as.numeric(last_month[series == "emp"]) - as.numeric(last_month))
+pub_lags
+
+
+### lag the predictors for ARDL model
+
+lag0 <- c("y", "unrate_d")
+lag1 <- c("private_g", "hire_d", "open_d", "quit_d", "layoff_d", "F1", "F2", "F3")
+lag4 <- c("nih_g", "tax_g")
+
+data <- data |>
+  mutate(across(all_of(lag0), ~ lag(.x, 1),  .names = "{.col}_h1"),
+         across(all_of(lag1), ~ lag(.x, 2),  .names = "{.col}_h1"),
+         across(all_of(lag4), ~ lag(.x, 5),  .names = "{.col}_h1"),
+         across(all_of(lag0), ~ lag(.x, 12), .names = "{.col}_h12"),
+         across(all_of(lag1), ~ lag(.x, 13), .names = "{.col}_h12"),
+         across(all_of(lag4), ~ lag(.x, 16), .names = "{.col}_h12"))
+
+
+### estimate models using full sample
+
+full <- data |> filter(year(Month) >= 2002)
+
+fit_uni <- full |>
+  model(
+    snaive = SNAIVE(log(emp)),
+    arima  = ARIMA(log(emp))
+  )
+
+fit_dir <- full |>
+  model(
+    ardl_h1  = TSLM(y ~ y_h1 + private_g_h1 + hire_d_h1 + open_d_h1 + quit_d_h1 +
+                      layoff_d_h1 + nih_g_h1 + tax_g_h1 + unrate_d_h1 + covid),
+    ardl_h12 = TSLM(y ~ y_h12 + private_g_h12 + hire_d_h12 + open_d_h12 + quit_d_h12 +
+                      layoff_d_h12 + nih_g_h12 + tax_g_h12 + unrate_d_h12 + covid),
+    
+    fa_h1  = TSLM(y ~ y_h1 + F1_h1 + F2_h1 + F3_h1 + covid),
+    fa_h12 = TSLM(y ~ y_h12 + F1_h12 + F2_h12 + F3_h12 + covid)
+  )
+
+### check estimates
+
+fit_uni |> select(arima)    |> report()
+fit_dir |> select(ardl_h1)  |> report()
+fit_dir |> select(ardl_h12) |> report()
+fit_dir |> select(fa_h1)    |> report()
+fit_dir |> select(fa_h12)   |> report()
+
+glance(fit_dir) |> select(.model, adj_r_squared, AICc)
 
