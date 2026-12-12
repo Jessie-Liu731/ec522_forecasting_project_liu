@@ -689,6 +689,43 @@ for (hh in c(1, 12)) {
                           varestimator = "bartlett"))
 }
 
+# number of factors to use in the FA-AR model
+
+summary(pc)$importance[, 1:6]        
+
+fa_r <- NULL
+for (r in 1:5) {
+  g <- paste0("G", 1:r)
+  for (t0 in origins) {
+    keep <- fm$date < d$date[t0]
+    pcs  <- prcomp(std_fill(Z[keep, ]))$x[, 1:r, drop = FALSE]
+    colnames(pcs) <- g
+    F_T  <- as_tibble(pcs) |> mutate(date = fm$date[keep])
+    
+    d_T <- d |>
+      left_join(F_T, by = "date") |>
+      mutate(across(all_of(g), ~ lag(.x, 2),  .names = "{.col}_h1"),
+             across(all_of(g), ~ lag(.x, 13), .names = "{.col}_h12"))
+    
+    for (h in c(1, 12)) {
+      tgt <- t0 + h
+      if (tgt > nrow(d) || d$Month[tgt] < eval_start) next
+      fml   <- reformulate(c(paste0("y_h", h), paste0(g, "_h", h), "covid"),
+                           response = "y")
+      fit_r <- lm(fml, data = d_T[1:t0, ])
+      fc    <- d$emp[tgt - 12] * exp(predict(fit_r, d_T[tgt, ]))
+      fa_r  <- bind_rows(fa_r, tibble(r = r, h = h, Month = d$Month[tgt],
+                                      e = d$emp[tgt] - fc))
+    }
+  }
+}
+
+fa_r |>
+  group_by(h, r) |>
+  summarise(RMSE = sqrt(mean(e^2)), MAE = mean(abs(e)), .groups = "drop") |>
+  pivot_wider(names_from = h, values_from = c(RMSE, MAE)) |>
+  kable(digits = 1)
+
 
 ##################### final forecats #####################
 
@@ -745,5 +782,92 @@ final_tbl |>
   transmute(Month, forecast = fc, actual, error = actual - fc,
             lo80, hi80, inside_80 = actual >= lo80 & actual <= hi80) |>
   kable(digits = 1)
+
+
+
+####################### visuals in the report ######################
+
+# Small summary tables used in the text
+acc <- cv |>
+  group_by(h, model) |>
+  summarise(RMSE = sqrt(mean(e^2)), MAE = mean(abs(e)), .groups = "drop")
+
+cover <- cv |>
+  group_by(h, model) |>
+  summarise(cov80 = mean(actual >= lo80 & actual <= hi80),
+            cov95 = mean(actual >= lo95 & actual <= hi95), .groups = "drop")
+
+# pick one number out of a table: pick(acc, 1, "arima", "RMSE")
+pick <- function(tbl, hh, mm, col) tbl[[col]][tbl$h == hh & tbl$model == mm]
+r1  <- function(x) format(round(x, 1), nsmall = 1, big.mark = ",")
+pct <- function(x) paste0(round(100 * x), "%")
+
+arima_order <- gsub("[<>]", "", format(fit_uni$arima))
+last_actual <- full |> filter(Month == max(Month)) |> pull(emp)
+last_month  <- format(max(full$Month), "%B %Y")
+n_test      <- sum(full$Month >= eval_start)
+
+# Final forecast: model interval at h = 1, CV-RMSE interval at h = 12
+rmse12 <- cv_rmse$rmse[cv_rmse$h == 12]
+final_report <- final_tbl |>
+  filter(h %in% c(1, 12)) |>
+  mutate(lo80 = if_else(h == 12, fc - 1.28 * rmse12, lo80),
+         hi80 = if_else(h == 12, fc + 1.28 * rmse12, hi80),
+         lo95 = if_else(h == 12, fc - 1.96 * rmse12, lo95),
+         hi95 = if_else(h == 12, fc + 1.96 * rmse12, hi95))
+f1  <- final_report |> filter(h == 1)
+f12 <- final_report |> filter(h == 12)
+yoy <- function(x) paste0(ifelse(x >= last_actual, "+", ""),
+                          round(100 * (x / last_actual - 1), 1), "%")
+
+# Real-time robustness check (Part E)
+rt_acc <- cv_rt |>
+  group_by(h, model) |>
+  summarise(RMSE_latest = sqrt(mean(e_latest^2, na.rm = TRUE)),
+            RMSE_first  = sqrt(mean(e_first^2,  na.rm = TRUE)),
+            MAE_latest  = mean(abs(e_latest), na.rm = TRUE),
+            cov80       = mean(latest >= lo80 & latest <= hi80, na.rm = TRUE),
+            .groups = "drop") |>
+  left_join(acc |> select(h, model, RMSE_main = RMSE), by = c("h", "model"))
+
+rt_period <- cv_rt |>
+  mutate(period = if_else(Month >= yearmonth("2023 Jan"),
+                          "2023 on", "Sep 2021 - Dec 2022")) |>
+  group_by(h, model, period) |>
+  summarise(RMSE_latest = sqrt(mean(e_latest^2, na.rm = TRUE)),
+            RMSE_first  = sqrt(mean(e_first^2,  na.rm = TRUE)),
+            .groups = "drop")
+
+dm_rt <- function(hh, from = yearmonth("2021 Sep")) {
+  eh <- errs_rt |> filter(h == hh, Month >= from)
+  forecast::dm.test(eh$arima, eh$snaive, h = hh, power = 2,
+                    varestimator = "bartlett")$p.value
+}
+p_rt1  <- dm_rt(1);  p_rt12  <- dm_rt(12)
+p_post1 <- dm_rt(1, yearmonth("2023 Jan"))
+p_post12 <- dm_rt(12, yearmonth("2023 Jan"))
+
+rp <- function(hh, mm, per, col)
+  rt_period[[col]][rt_period$h == hh & rt_period$model == mm & rt_period$period == per]
+ra <- function(hh, mm, col) rt_acc[[col]][rt_acc$h == hh & rt_acc$model == mm]
+
+max_rev_2022 <- first_release |>
+  filter(year(Month) == 2022) |>
+  left_join(d |> select(Month, latest = emp), by = "Month") |>
+  summarise(max(first - latest)) |>
+  pull()
+
+big12 <- cv_rt |>
+  filter(h == 12, model == "arima", Month >= yearmonth("2021 Sep"),
+         Month <= yearmonth("2021 Dec")) |>
+  pull(e_latest)
+fp <- function(p) ifelse(p < 0.001, "< 0.001", paste("=", round(p, 2)))
+
+
+
+
+
+
+
 
 

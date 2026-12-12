@@ -1,7 +1,7 @@
 ---
 title: "Forecasting Employment at U.S. State-Government Education Institutions"
 subtitle: "EC 522 Forecasting Project, Fall 2026"
-author: "Sijie Liu"
+author: ""
 date: "December 2026"
 format: pdf
 execute:
@@ -10,62 +10,406 @@ execute:
   message: false
 ---
 
+```{r}
+#| label: setup
+#| include: false
+
+source("ec522_project_scripts.R")
+library(knitr)
+```
+
+\newpage
+
 # Executive Summary
 
-### **Forecast Problem**
+### Forecast Problem
 
+How many people will U.S. public universities and colleges employ next month and a year from now? This project attempts to forecast the number of jobs at state-government educational institutions (including faculty, staff and student workers, mostly at public four-year universities). The forecast is designed for two major users: a workforce-planning director at a higher-education consulting firm, who would need to compare relevant decisions that grow or contract staffing against the sector-level benchmark, and the government-relations team at the Association of Public and Land-grant Universities (APLU), who needs to make defensible estimate of public-university employment under current policy when preparing testimony and funding requests for the congressional appropriations subcommittees and support their member univerisites arguing for state appropriations.
 
-### **Forecast**
+### Forecast
 
+We nowcast 2,789.4 thousand for November 2026 (80% range 2,758.4 to 2,820.5), and 2,789.2 thousand for October 2027, +1.0% from a year earlier (80% range 2,714.3 to 2,864.0, or -1.7% to +3.7%).
 
-### **Uncertainty**
+### Uncertainty
 
+The one-month-ahead forecasts are pretty reliable. The 80% range for November 2026 is narrow: 2,758.4 to 2,820.5 thousand jobs, about 31 thousand on either side of the forecast. In a test covering September 2021 to October 2026, the typical miss was about 17.7 thousand jobs with revised data, and closer to 40 thousand when judged against data as first published. Since it is a nowcasting at the time of report, and the November 2026 figure, was released after our forecast was made. It came in at 2,785.2 thousand, 4.2 thousand below our forecast and well inside the range.
 
-### **Recommended Model**
+The twelve-months-head forecasts are much less certain: no model was significantly better than simply assuming "same month as last year", so the range matters more than the point forecast. The 80% range for October 2027 is wide: 2,714.3 to 2,864.0 thousand jobs, or between a 1.7% decline and a 3.7% increase from October 2026. Since it includes a decline, a fall in employment over the next year cannot be ruled out.
 
+### Recommended Model
 
-### **Main Caveat**
+The recommended model is a seasonal ARIMA model for both forecast horizons. It learns two things from the series' own history: the school-year pattern and how today's deviation from that pattern tends to carry into the coming months. It beats the ARDL model using university-specific indicators (NIH funding, state tax revenue, private-college employment, job-openings) and the factor-augmented AR model using 126 macroeconomic series. This model uses no data beyond the employment series itself yet provides a more accurate forecast compared two the benchmark SNAIVE model and fancier models with relevant predictors.
 
+### Main Caveat
 
+- None of the estimated models anticipated the turning points in our test period: the strong hiring of 2023-2024 and the slowdown from late 2025. This means that sharp policy shocks, such as large funding cuts, would not show up in the forecast in advance.
+
+- Employment data are revised regularly. Judged against data as first published, using only information available at the time, one-month errors are roughly twice those in our main evaluation: about 40 thousand jobs rather than 20 (see Appendix).
 
 \newpage
 
 # Main Report
 
-### **Forecast Problem**
+### Forecast Problem
 
+The target is the monthly number of jobs at state-government educational institutions in the United States (BLS Current Employment Statistics, series CEU9092161101), in thousands, not seasonally adjusted. These are mostly public universities and four-year colleges and the count includes faculty, staff and student workers on their payrolls.
 
-### **Data**
+The first user is a workforce-planning director at a consulting firm that advises public universities on budgets and staffing. The forecast gives a sector benchmark: a client planning to expand hiring while the sector is expected to contract needs a stronger justification. The second user is APLU's government-relations department, which prepares testimony and funding requests for federal appropriations (NIH, NSF) and supports members in state budget debates. For them the forecast is a baseline for "normal" employment under current policy, against which each new monthly release can be judged.
 
+The forecasts in this report are at two horizons: **one month** (h = 1), the next release, and **twelve months** (h = 12), which matches the annual budget and appropriations cycle. The proposal also listed 24 months, which is dropped here, because it is less relevant in scenarios where the users' decisions are made on an annual cycle and a 24-month evaluation would leave only about two non-overlapping test periods after COVID, too few to judge accuracy in practice.
 
-### **Models**
+### Data
 
+##### Target Variable
 
-### **Evaluation Results**
+###### Source
 
+The data for target variable is from BLS Current Employment Statistics series CEU9092161101, *All employees, state government educational services*, in thousands of jobs. This is a series with monthly data, not seasonally adjusted. It counts everyone on the payroll of state-run colleges and universities, including faculty, staff and student workers, during the pay period that includes the 12th of the month. I downloaded the full history from FRED (`data/raw/target/CEU9092161101.csv`). For the real-time robustness check I also downloaded every archived vintage of the series from ALFRED (`CEU9092161101_vintages.xlsx`), a total of `r nrow(distinct(vint, vintage))` releases.
 
-### **The Final Forecast**
+The series starts in the 1955 January, but the full sample used in this forecast is from January 2002 to October 2026, 298 months. Most predictors start around 2001 (JOLTS begins in December 2000), and the year-over-year transformation below uses up their first 12 months, so 2002 is the first year in which every series is available in the form the models use. SNAIVE and ARIMA could use a longer history, but we estimate all models on the same sample so that their forecasts are comparable.
 
+###### Cleaning
 
+The latest series needed little cleaning: it has no gaps (October 2025 was published late, after the shutdown ended).
+
+The vintage file needed more work. ALFRED stores one column per release date. I reshaped it to one row per release and month. For each data month we kept the first release that contained it, which is the dataset a forecaster actually had on that date. This gives one training set per forecast origin (`target_vintages.csv`). Since there is no release for October 2025, because the federal shutdown delayed it, that origin is skipped.
+
+###### Transformation
+
+```{r}
+#| label: fig-transform
+#| fig-cap: "Target in levels, in logs, and as year-over-year growth of log employment. Shaded: COVID dummy period (April 2020 – August 2021)."
+#| fig-height: 5
+emp |>
+  as_tibble() |>
+  transmute(Month,
+            `Level (thousands)`  = emp,
+            `Log level`          = log(emp),
+            `Year-over-year growth of log` = difference(log(emp), 12)) |>
+  pivot_longer(-Month) |>
+  mutate(name = factor(name, levels = c("Level (thousands)", "Log level",
+                                        "Year-over-year growth of log"))) |>
+  ggplot(aes(x = Month, y = value)) +
+  annotate("rect", xmin = yearmonth("2020 Apr"), xmax = yearmonth("2021 Aug"),
+           ymin = -Inf, ymax = Inf, alpha = 0.15) +
+  geom_line() +
+  facet_wrap(~ name, ncol = 1, scales = "free_y") +
+  labs(x = NULL, y = NULL)
+```
+
+From the visualization of data above, we can see a general trend in which employment rose quickly in 2001–2002, grew slowly and steadily from about 2004 to 2019, collapsed in spring 2020, and recovered to new highs by 2024 (@fig-transform, top). The Year-over-year growth (bottom) stayed between about -2% and +3% before COVID, fell to about -7% in 2020, swung between +6% and -3% during 2021–22, ran at about +5% in 2023–24, and has been slightly negative since mid-2025. Every year the series falls by roughly 400–500 thousand jobs from its autumn peak to its summer trough.
+
+I do not log the series but do estimate models on log employment so that changes are measured in percent rather than in jobs: a gain of 50 thousand jobs meant more in 2002, when employment was about 2,000 thousand, than in 2026, when it was about 2,800 thousand. This matters most for the regressions, which relate employment growth to growth in dollar-valued predictors such as state tax revenue and NIH awards. Notably, logs are not needed here for a more common reason which is to stabilize the variance, since the seasonal swings are roughly the same size in levels and in logs (@fig-transform, top and middle). By logging the variable directly in the model, all forecasts will be transformed back to thousands of jobs before evaluation.
+
+Since the log level still has a trend and strong seasonality pattern, I also take year-over-year growth of target variable for the ARDL and factor-augmented AR models. Because employment has a trend and a strong seasonal pattern, if we regressed it directly on predictors that also trend and have seasonality, the regression could show a strong relationship even where none exists. Following recommendations of differencing trending or seasonal data before estimating an ARDL model, the ARDL and factor-augmented AR models therefore use year-over-year growth as the dependent variable at both horizons: the log of employment in a month minus its log in the same month a year earlier (@fig-transform, bottom). Because each month is compared with the same month a year earlier, the seasonal pattern cancels out, and because the model looks at growth rather than levels, the trend disappears as well. A first difference would not be enough, since it removes the trend but leaves the seasonal pattern (Lecture 9). As a result, apart from the COVID years, the growth series fluctuates around a stable mean.
+
+```{r}
+#| label: fig-season
+#| fig-cap: "Seasonal pattern of log employment: season plot (left) and subseries plot (right)."
+#| layout-ncol: 2
+#| fig-width: 3.6
+#| fig-height: 3
+emp |> gg_season(log(emp)) + labs(x = NULL, y = "log(thousands)")
+emp |> gg_subseries(log(emp)) + labs(x = NULL, y = NULL)
+```
+
+Although there's seasonality in the series (employment follows the academic calendar: it is lowest in July, about 20% below the spring and autumn highs, rises sharply in September when classes start, peaks in November, slips in December and January during the winter break, and stays high from February to April before falling again in May and June), I do not use seasonally adjusted data for this forecast since both users would need the actual value of employment the months forecasted. In this sense, the school-year pattern is needed, so I forecast the not-seasonally-adjusted series and let the models handle the seasonality. A seasonally adjusted forecast would also be harder to compare with the figure BLS publishes each month.
+
+```{r}
+#| label: fig-covid
+#| fig-cap: "Employment relative to its pre-COVID trend and seasonal pattern (log employment on a linear trend and month dummies, fitted 2012–2019). Shaded: dummy period."
+#| fig-height: 2.8
+pre_fit <- lm(log(emp) ~ as.numeric(date) + factor(month(date)),
+              data = target |> filter(year(date) >= 2012, year(date) <= 2019))
+
+target |>
+  filter(year(date) >= 2018, year(date) <= 2024) |>
+  mutate(gap = 100 * (emp / exp(predict(pre_fit, newdata = pick(everything()))) - 1)) |>
+  ggplot(aes(x = date, y = gap)) +
+  annotate("rect", xmin = as.Date("2020-04-01"), xmax = as.Date("2021-08-01"),
+           ymin = -Inf, ymax = Inf, alpha = 0.15) +
+  geom_hline(yintercept = 0, colour = "grey50") +
+  geom_line() + geom_point(size = 0.8) +
+  labs(x = NULL, y = "% vs. pre-COVID path")
+```
+
+To avoid outliers distorting both the estimation and evaluation in the forecast, I use visualization to help decide which months to treat as unusual. I compared employment with the path implied by its 2012–2019 trend and seasonal pattern (@fig-covid). We can see that the employment stayed within about 1–3% of that path. It fell 5–7% below it from April 2020, while campuses taught remotely, and the shortfall narrowed to about 1% by mid-2021. After campuses reopened, however, the gap widened again to 4–6% through 2022, and employment did not return to its pre-COVID path until mid-2023.
+
+Therefore, I had a dummy variable equal to 1 from April 2020 to August 2021, the remote-campus period, which absorbs those months so that they do not distort the other coefficients. Since whether to treat an observation as an outlier is a judgment call, I deliberately do not extend the dummy over the whole shortfall, for two reasons. First, the 2021–22 gap occurred with campuses open, so it can reflect more economic conditions, such as hiring difficulties, that the labor-market predictors (job openings, hires, quits) may be able to explain. Second, the test sample starts in September 2021, and extending the dummy into it might cause information leakage with an assumption that a forecaster knew in advance when the shock would end.
+
+##### The predictors
+
+###### Economic Motivation and Sources
+
+The predictors fall into three groups. Each should move before, or with, hiring at public universities.
+
+| Predictor | Source (raw file) | Why it should help |
+|:-----------------------|:-----------------------|:-----------------------|
+| **Funding** |  |  |
+| State tax revenue | Census QTAX, total state taxes, quarterly (`QTAXTOTALQTAXCAT3USNO`, FRED; vintages from ALFRED) | State appropriations are a main funding source for public universities; budgets follow tax collections |
+| NIH awards to higher education | NIH award records, aggregated to monthly totals for higher-education institutions (`nih_highered_monthly.csv`) \[check source\] | Research grants pay postdocs, staff and graduate workers; 2025 cuts make this especially relevant |
+| F-1 student visas | State Department monthly visa issuances (`f1_visas_monthly.csv`) | International students bring tuition revenue and fill student-worker positions |
+| **Labor market** |  |  |
+| JOLTS rates: openings, hires, quits, layoffs | BLS JOLTS, state and local government education (`jolts_state_local_education.csv`) | Openings and hires lead employment; quits and layoffs signal tightening or cuts |
+| Private-college employment | BLS CES, `CEU6561130001` | Same labor market and same student demand; private colleges may react first |
+| Unemployment rate (NSA) | BLS via FRED, `UNRATENSA`; vintages from ALFRED | Enrollment rises when jobs are scarce, raising demand for instruction |
+| **The whole economy** |  |  |
+| FRED-MD factors | FRED-MD monthly vintages, `r nrow(distinct(fredmd_v, vintage))` files | The first three principal components summarize the business cycle across `r ncol(fm) - 1` series |
+
+###### Data Construction and Cleaning
+
+- **State tax revenue** is a quarterly series. I place each quarter's value in its last month (for example, Q3 in September) and carry it forward until the next quarter, so a monthly model only uses a quarter once it has ended. The same steps are applied to every ALFRED vintage.
+- **NIH awards** is a monthly series with strong seasonality: most are made near the end of the federal fiscal year in September. I use the 12-month trailing sum, which removes the timing pattern and measures the funding flow over the past year.
+- **JOLTS** comes as a long file with many elements. I keep the *rates* (not levels) for the four flows, so they are comparable over time. This is not a perfect indicator because the chosen industry covers state and local government education, which also includes K-12 schools but it is the closest JOLTS industry to our target.
+- **F-1 visas** is parsed from the State Department's monthly reports and summed over 12 months, for the same reason as the NIH data.
+- **Unemployment rate**: no value was published for October 2025 (no household survey during the shutdown). I fill it with the average value of September 2025 and November 2025.
+- **FRED-MD**: each of the `r nrow(distinct(fredmd_v, vintage))` monthly vintages is transformed with McCracken and Ng's codes (levels, differences, logs, growth rates), and values more than 10 interquartile ranges from the median are set to missing (McCracken and Ng, 2016). From the latest version of data (released in October 2026) I drop series missing more than 10% of months and standardize the rest.
+
+###### Transformations
+
+Predictors enter the regressions in the same form as the target, so that both sides of each equation are stationary (@fig-preds):
+
+- quantities (private-college employment, NIH awards, state tax revenue) as the 12-month change in logs, i.e. year-over-year growth;
+- rates (JOLTS rates, the unemployment rate) as the 12-month change in percentage points. They have no long-run trend, but they are not seasonally adjusted, and the seasonal difference removes the seasonality without adding seasonal dummies;
+- FRED-MD factors as estimated, since the underlying series are already transformed to be stationary.
+
+###### Real-time Availability
+
+When forecasting, we cannot use data that have not yet been published. @tbl-publag measures each predictor's publication lag p: the gap between its latest month and the target's latest month on the download date.
+
+```{r}
+#| label: tbl-publag
+#| tbl-cap: "Publication lag: months between each series' latest observation and the target's, on the download date."
+pub_lags |>
+  mutate(last_month = format(last_month)) |>
+  kable(col.names = c("Series", "Latest month", "Lag (months)"))
+```
+
+In the h-step model each predictor enters with lag h + p: one lag of each predictor, dated so that it would have been available at the forecast origin. For example, in the one-month model NIH and tax growth enter with a 5-month lag. These lags are approximate: release dates move by a week or two, and the tax data are quarterly. For the target, the unemployment rate, state tax revenue and FRED-MD we also collected archived vintages; the target's vintages are used in the real-time robustness check (Appendix).
+
+Despite the data work, the f-1 visa data is not used in the models. Monthly data by visa class begin only in 2017, and the series is published about nine months late. After the 12-month sum, the year-over-year change and a lag of h + 9, the first usable observation falls in late 2019 for h = 1 and late 2020 for h = 12. That leaves almost no training data in the cross-validation, and including it would shrink every regression's sample from 2002 to 2019.
+
+All raw and processed data files are saved in the repository, and every number in this report is produced from them by `ec522_project_scripts.R`.
+
+### Models
+
+### Exploratory analysis: what the data suggest for the models
+
+## What the data suggest
+
+Three features of the data shape the choice of models. First, the seasonal pattern is strong and stable. In the season plot (@fig-season) the yearly lines are nearly parallel, so the shape of the year has barely changed since 2001 while the whole curve has shifted up with the trend; the one clear exception is 2020, when employment fell from April instead of following the usual spring plateau.
+
+```{r}
+#| label: fig-decomp
+#| fig-cap: "X-13ARIMA-SEATS decomposition (descriptive only; the models use the NSA data)."
+#| fig-height: 4.5
+emp |>
+  model(x13 = X_13ARIMA_SEATS(emp)) |>
+  components() |>
+  autoplot() +
+  labs(x = NULL, title = NULL)
+```
+
+Second, almost all of the movement is either calendar or trend. X-13ARIMA-SEATS chooses a multiplicative decomposition (@fig-decomp), which is equivalent to an additive decomposition of log employment. Its seasonal factors range from about 0.86 in July to about 1.07 at the peaks and have barely changed in 25 years, while the irregular component is small, mostly within ±0.5%, apart from a few one-month spikes such as in 2009 and 2023. The trend, by contrast, has several turning points: it rose slowly from about 2,250 thousand in 2003 to 2,570 thousand in early 2020, dropped to about 2,390 thousand during the pandemic, dipped again in 2022, climbed to about 2,670 thousand by the end of 2024, and has since eased to about 2,600 thousand. Month-to-month movement is therefore largely predictable from the calendar; the hard part is the trend.
+
+```{r}
+#| label: fig-acf
+#| fig-cap: "ACF of log employment (left) and of its year-over-year growth (right)."
+#| layout-ncol: 2
+#| fig-width: 3.6
+#| fig-height: 2.6
+emp |> 
+  ACF(log(emp), lag_max = 36) |> 
+  autoplot() + labs(title = NULL)
+emp |> 
+  mutate(yoy = difference(log(emp), 12)) |>
+  ACF(yoy, lag_max = 36) |> 
+  autoplot() + labs(title = NULL)
+```
+
+Third, the series is non-stationary in levels but persistent in growth. The ACF of log employment (@fig-acf, left) decays very slowly, the mark of a trending series that must be differenced. After the seasonal difference (right), the autocorrelations start high (about 0.87 at lag 1) and decline steadily to zero by about lag 8, so a year of strong growth tends to be followed by more of the same for several months. The ACF then turns negative around lag 12 (about -0.25), the typical sign of a seasonal moving-average term after a seasonal difference.
+
+## A common framework
+
+Because of these features, we need the four models to work with log employment, and all of them, in effect, forecast the year-over-year growth of the target variable and differ only in how. SNAIVE assumes the growth is zero. ARIMA chooses its own differencing and transforms its forecasts back to thousands of jobs automatically. The ARDL and factor-augmented AR models forecast the growth explicitly, because `TSLM()` and `lm()` do not difference automatically, so their forecasts are converted back by hand: employment in month t + h equals employment in the same month a year earlier times exp(forecast growth). For example, a forecast of +1% growth for October 2027 means October 2026 employment times e\^0.01. Since the seasonal pattern returns through last year's actual value, all four models forecast the not-seasonally-adjusted level in thousands of jobs.
+
+## The four models
+
+1.  **Benchmark: seasonal random walk (SNAIVE).** The forecast for any month is the value in the same month a year earlier. Because the seasonal pattern is so obvious, this is the natural bar: it is what the calendar alone would predict, and any useful model must beat it. It has no parameters to estimate.
+
+2.  **Univariate: seasonal ARIMA** on log employment. It uses only the series' own past, which the ACF suggests is informative: a seasonal difference removes the trend and seasonality, autoregressive terms capture the persistence of growth, and a seasonal moving-average term captures the negative autocorrelation at lag 12. Parameters are estimated by minimizing the sum of squared residuals, and the orders (p, d, q) (P, D, Q) are tuning choices made automatically by `ARIMA()`, with unit-root tests for the differencing and the AICc for the rest. They are re-selected at every origin in the cross-validation. On the full sample the model chosen is `r arima_order`, which includes exactly these elements.
+
+3.  **ARDL (direct regression with outside predictors).** Year-over-year growth at t + h is regressed on growth at t, which captures its persistence, on the eight predictor series (each lagged h + p) and on the COVID dummy. Because the trend's turning points are the hard part, the question is whether funding and labor-market indicators can anticipate them. This is a direct forecast with one regression per horizon, so no forecasts of the predictors are needed (Lecture 10, 11). The model is estimated by OLS, and we use one lag of each variable to keep it small (11 coefficients) relative to about 290 observations.
+
+4.  **Factor-augmented AR (FA-AR).** The same direct regression, but with the first three principal components of `r ncol(fm) - 1` standardized FRED-MD series in place of the university-specific predictors. The factors summarize the national economy, so this model asks whether the broad business cycle, rather than sector-specific indicators, helps predict the trend. I kept the first three factors in the model: together they explain 32% of the variation in the FRED-MD series and keep the model small (see details in Appendix). The model is estimated by OLS, and in the cross-validation the factors are re-estimated at every origin.
+
+### TS-CV Evaluation Results
+
+The test sample runs from `r format(eval_start, "%B %Y")` to `r last_month` (`r n_test` months, `r pct(mean(full$Month >= eval_start))` of the sample).
+
+I use an expanding window: every training sample starts in January 2002 and ends at the forecast origin, and the models are re-estimated each month. This is because the data generating process for the target variable is likely to be generally stable after 2000. Additionally, an expanding window keeps the long pre-COVID history, which anchors the seasonal pattern; a ten-year rolling window would have been dominated by the pandemic years at the start of the test. The test sample begins right after the COVID dummy period, so no evaluated forecast relies on knowing about the pandemic, and the COVID months themselves are excluded from the evaluation, as Lecture 18 recommends. The same target months are evaluated at both horizons: origins run from August 2021 to September 2026 for h = 1, and from September 2020 to October 2025 for h = 12. The main evaluation uses the latest (revised) data; the Appendix repeats it with real-time data.
+
+```{r}
+#| label: tbl-acc
+#| tbl-cap: "Out-of-sample accuracy, thousands of jobs."
+acc |>
+  arrange(h, RMSE) |>
+  kable(digits = 1, col.names = c("h", "Model", "RMSE", "MAE"))
+```
+
+For one-month-ahead forecasts, ARIMA is the most accurate model (RMSE `r r1(pick(acc, 1, "arima", "RMSE"))`), cutting the benchmark's error by `r pct(1 - pick(acc, 1, "arima", "RMSE") / pick(acc, 1, "snaive", "RMSE"))`. The ARDL and the factor-augmented AR model are close behind. RMSE and MAE rank the models the same way.
+
+For 12-months-ahead forecasts, ARIMA and the factor model tie on RMSE at (`r r1(pick(acc, 12, "arima", "RMSE"))` and `r r1(pick(acc, 12, "fa", "RMSE"))`), about `r pct(1 - pick(acc, 12, "arima", "RMSE") / pick(acc, 12, "snaive", "RMSE"))` better than the benchmark and ARIMA has a smaller MAE than the factor-augmented AR model. The ARDL has only a slightly smaller RMSE and a larger MAE than the benchmark SNAIVE model.
+
+This suggests that the university-specific predictors and the macroeconomic information do not really contribute much to the forecast accuracy beyond the series' own history. But is the difference here significant?
+
+```{r}
+#| label: tbl-dm
+#| tbl-cap: "Diebold–Mariano tests against the seasonal random walk (squared-error loss; negative = more accurate than the benchmark)."
+dm |>
+  mutate(p_value = if_else(p_value < 0.001, "< 0.001",
+                           formatC(p_value, format = "f", digits = 3))) |>
+  kable(digits = 3, col.names = c("h", "Model", "DM statistic", "p-value"))
+```
+
+From the results of DM test, we can see that for the one-month-ahead forecasts, all three models are significantly more accurate than the benchmark (p < 0.001). For 12-months-ahead forecasts, none of them is so (ARIMA p = `r round(pick(dm, 12, "arima", "p_value"), 2)`). 
+
+```{r}
+#| label: fig-errors
+#| fig-cap: "Forecast errors over the test sample (actual minus forecast)."
+#| fig-height: 4.5
+cv |>
+  mutate(h = paste0("h = ", h)) |>
+  ggplot(aes(x = Month, y = e, colour = model)) +
+  geom_line() +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  facet_wrap(~ h, ncol = 1) +
+  labs(x = NULL, y = "Thousands of jobs", colour = NULL)
+```
+
+```{r}
+#| label: tbl-year
+#| tbl-cap: "RMSE by calendar year (2021: Sep–Dec only)."
+cv |>
+  mutate(year = year(Month)) |>
+  group_by(h, model, year) |>
+  summarise(RMSE = sqrt(mean(e^2)), .groups = "drop") |>
+  pivot_wider(names_from = year, values_from = RMSE) |>
+  kable(digits = 1)
+```
+
+Errors are not concentrated in the immediate post-COVID months. For one-month-ahead forecasts, the errors of ARIMA, the ARDL and the factor model are small and centered on zero (@fig-errors, top). The largest misses come around the winter break (December to February), when the timing of the BLS survey week relative to the break can move student and temporary employment. ARIMA has the lowest one-month RMSE in five of the six years (@tbl-year). SNAIVE, by contrast, under-predicts persistently in 2023–25, when employment was growing, and over-predicts in 2026, when it was falling, because "same month last year" cannot follow a trend.
+
+For twelve-months-ahead forecasts, every model makes the same two persistent mistakes (@fig-errors, bottom). All of them under-predicted the strong hiring of 2023–24, and all of them over-predicted employment from late 2025, a slowdown that coincides with the 2025 federal research-funding cuts. As a result, errors are largest in 2022–23 for most models (@tbl-year). In 2026 ARIMA's twelve-month errors (RMSE 21.9) are much smaller than those of the regression models (about 55), which over-predicted the slowdown more. 
+
+The COVID dummy appears to help. For twelve-month forecasts made during the pandemic (targets in September–December 2021), the two regressions, which include the dummy, had about half the error of ARIMA, which does not (RMSE of about 35 versus 75). ARIMA learned from the 2020 collapse as if it were a normal movement, while the dummy kept the collapse from distorting the regressions' other coefficients. The models also differ in other ways, however, so this is suggestive rather than conclusive.
+
+Combining forecasts helps most when the models' errors are not too similar. Here they are very similar: the correlations among the ARIMA, ARDL and factor-model errors are `r round(min(cor(select(filter(errs, h == 1), arima, ardl, fa))), 2)` or higher at h = 1 and `r round(min(cor(select(filter(errs, h == 12), arima, ardl, fa))), 2)` or higher at h = 12, because all three miss the same turning points. An equal-weight combination has RMSE `r r1(sqrt(mean(errs$combo[errs$h == 1]^2)))` at h = 1 and `r r1(sqrt(mean(errs$combo[errs$h == 12]^2)))` at h = 12, no better than ARIMA alone, so I will use ARIMA in the final out-of-sample forecast.
+
+### The Final Forecast
+
+```{r}
+#| label: tbl-final
+#| tbl-cap: "Final forecasts, thousands of jobs. The h = 12 intervals are widened using ARIMA's out-of-sample RMSE."
+final_report |>
+  mutate(Month = format(Month)) |>
+  select(Month, h, fc, lo80, hi80, lo95, hi95) |>
+  kable(digits = 1, col.names = c("Month", "h", "Forecast",
+                                  "80% low", "80% high", "95% low", "95% high"))
+```
+
+```{r}
+#| label: fig-final
+#| fig-cap: "Seasonal ARIMA forecast path (dashed) with its 80% model interval (shaded). Black points and bars: reported forecasts and 80% intervals at h = 1 and h = 12 (the h = 12 interval is widened). Red cross: November 2026 first release, published after the forecast was made."
+ggplot() +
+  geom_line(data = full |> filter(year(Month) >= 2022),
+            aes(x = Month, y = emp)) +
+  geom_ribbon(data = final_tbl, aes(x = Month, ymin = lo80, ymax = hi80),
+              alpha = 0.2) +
+  geom_line(data = final_tbl, aes(x = Month, y = fc), linetype = "dashed") +
+  geom_pointrange(data = final_report,
+                  aes(x = Month, y = fc, ymin = lo80, ymax = hi80)) +
+  geom_point(data = nov, aes(x = Month, y = emp),
+             colour = "red", shape = 4, size = 3, stroke = 1.2) +
+  labs(x = NULL, y = "Thousands of jobs")
+```
+
+I re-estimate ARIMA on the full sample and forecast November 2026 to October 2027 (@fig-final). 
+
+The forecast for October 2027 is `r yoy(f12$fc)` relative to October 2026: roughly flat, with a range (`r yoy(f12$lo80)` to `r yoy(f12$hi80)`) that includes a decline. For the consulting firm, a client planning a large expansion for 2027 would be going against the sector baseline. For APLU, the forecast is the "normal" path under current policy; a monthly release below the 80% range would be evidence of an unusual shock rather than ordinary seasonal movement.
+
+As a genuine out-of-sample check, BLS released November 2026 on December 4, after our data were frozen. The first estimate was `r r1(nov$emp)` thousand, `r r1(abs(nov$emp - f1$fc))` thousand below our forecast and inside the 80% interval. One month proves little, but it is consistent with the cross-validation. The one-month interval reflects model uncertainty only; with later data revisions, actual misses can be larger (Appendix).
+
+# Limitations
+
+- **Data revisions.** The main evaluation uses revised data. In real time the one-month RMSE is `r r1(ra(1, "arima", "RMSE_latest"))` rather than `r r1(ra(1, "arima", "RMSE_main"))`, and the 80% interval covered only  `r pct(ra(1, "arima", "cov80"))` of outcomes (Appendix).
+- **Turning points.** All models missed the 2023–24 surge and the 2025–26 slowdown. Policy shocks are not in the historical data and will not be anticipated.
+- **COVID in the lags.** The dummy absorbs the pandemic months themselves, but pandemic-era growth rates still enter later observations as lagged regressors; a fuller treatment would add dummies for those observations too (Lecture 18).
+- **Short test for h = 12.** About five non-overlapping years, so twelve-month comparisons have little statistical power.
+- **Approximate publication lags**, fixed over time.
 
 \newpage
 
 # Technical Appendix
 
-### **Model Details**
+### Model Details and Estimated Parameters
+
+```{r}
+#| comment: ""
+fit_uni |> select(arima) |> report()
+```
+
+```{r}
+#| label: tbl-ardl
+#| tbl-cap: "Full-sample ARDL and FA-AR estimates."
+fit_dir |>
+  tidy() |>
+  select(.model, term, estimate, std.error, p.value) |>
+  kable(digits = 3)
+```
 
 
-### **Estimated Parameters**
+### Tuning Choices
 
 
-### **Tuning Choices**
+```{r}
+#| label: tbl-nfactors
+#| tbl-cap: "Factor-augmented AR with one to five FRED-MD factors: out-of-sample RMSE and MAE (thousands of jobs) at h = 1 and h = 12."
+fa_r |>
+  group_by(h, r) |>
+  summarise(RMSE = sqrt(mean(e^2)), MAE = mean(abs(e)), .groups = "drop") |>
+  pivot_wider(names_from = h, values_from = c(RMSE, MAE)) |>
+  select(r, RMSE_1, MAE_1, RMSE_12, MAE_12) |>
+  kable(digits = 1, col.names = c("Factors", "RMSE (h = 1)", "MAE (h = 1)",
+                                  "RMSE (h = 12)", "MAE (h = 12)"))
+```
+
+I include three factors into the factor-augmented AR model. Together they explain 32% of the variation in the `r ncol(fm) - 1` FRED-MD series, and each additional factor adds less (6.0% for the fourth, 4.7% for the fifth). Three factors also keep the model small: six coefficients against about 290 observations, about half as many as the ARDL. To check that the results do not hinge on this choice, I re-ran the cross-validation with one to five factors (@tbl-nfactors). At one month the number of factors makes no difference, with RMSE between 26.1 and 26.2. At twelve months, one to three factors give almost the same accuracy (RMSE 58.1 to 58.5), but a fourth or fifth factor raises the RMSE to about 65.5, no better than the seasonal random walk, most likely because the extra factors add noise rather than signal. Three is therefore the largest number of factors that does not hurt accuracy. With four or five factors, the factor model would no longer match ARIMA at twelve months, which would only strengthen the case for ARIMA as the preferred model. Because I fixed it in advance rather than picking the best value in the test sample, the reported accuracy is not flattered by this choice.
 
 
-### **Robustness Check: TS-CV Using Real-time Vintage Data**
+### Robustness Check: TS-CV Using Real-time Vintage Data
 
+The main cross-validation trains every model on today's revised data. Here I repeat it for ARIMA and the seasonal random walk using real-time data: at each origin, only the target vintage that was available then (ALFRED). The October 2025 vintage does not exist (federal shutdown), leaving `r nrow(filter(cv_rt, h == 1, model == "arima"))` forecasts per model and horizon. Forecasts are scored against both the latest data and the first release. We do not repeat this for ARDL and the factor model because three of their predictors (private-college employment, JOLTS, NIH awards) have no archived vintages.
 
+```{r}
+#| label: tbl-rt
+#| tbl-cap: "Real-time TS-CV: RMSE against the latest data and against the first release, MAE, 80% coverage, and the RMSE from the main (revised-data) TS-CV."
+rt_acc |>
+  kable(digits = 2, col.names = c("h", "Model", "RMSE (latest)", "RMSE (first)",
+                                  "MAE (latest)", "80% coverage", "RMSE (main)"))
+```
 
+```{r}
+#| label: tbl-rt-period
+#| tbl-cap: "Real-time RMSE with and without the 2021–22 period (Lecture 18)."
+rt_period |>
+  arrange(h, period, model) |>
+  kable(digits = 1, col.names = c("h", "Model", "Period",
+                                  "RMSE (latest)", "RMSE (first)"))
+```
 
+Over the full test sample, ARIMA's one-month RMSE rises from `r r1(ra(1, "arima", "RMSE_main"))` thousand with revised data to `r r1(ra(1, "arima", "RMSE_latest"))` in real time, and its advantage over the seasonal random walk is no longer significant at the 5% level (DM p `r fp(p_rt1)`; at h = 12, p `r fp(p_rt12)`).
 
+Two episodes drive the largest real-time errors. First, early-2022 first releases were later revised down by up to `r r1(max_rev_2022)` thousand. Over September 2021 to December 2022, ARIMA's one-month RMSE is `r r1(rp(1, "arima", "Sep 2021 - Dec 2022", "RMSE_latest"))` against the latest data but only `r r1(rp(1, "arima", "Sep 2021 - Dec 2022", "RMSE_first"))` against the first release, the same as after 2023 (`r r1(rp(1, "arima", "2023 on", "RMSE_first"))`). The model forecast the published numbers well; the numbers themselves were later revised. Second, twelve-month forecasts made in late 2020 missed the late-2021 recovery by `r r1(min(big12))` to `r r1(max(big12))` thousand jobs, likely because ARIMA extrapolated the pandemic collapse. Over 2021–22 its twelve-month RMSE was `r r1(rp(12, "arima", "Sep 2021 - Dec 2022", "RMSE_latest"))`, against `r r1(rp(12, "snaive", "Sep 2021 - Dec 2022", "RMSE_latest"))` for the seasonal random walk.
 
-
+For robustness, I also report results without this period. From January 2023 on, ARIMA's one-month RMSE is `r r1(rp(1, "arima", "2023 on", "RMSE_latest"))` against `r r1(rp(1, "snaive", "2023 on", "RMSE_latest"))` for the seasonal random walk, a significant difference (DM p `r fp(p_post1)`). At twelve months ARIMA is more accurate (`r r1(rp(12, "arima", "2023 on", "RMSE_latest"))` vs. `r r1(rp(12, "snaive", "2023 on", "RMSE_latest"))`), but not significantly (p `r fp(p_post12)`). These conclusions match the main analysis. Even in calm years, real-time one-month errors are roughly twice those measured with revised data, so users should expect misses closer to 40 thousand jobs than to 20.
