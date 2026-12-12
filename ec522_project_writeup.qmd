@@ -159,7 +159,7 @@ The predictors I included in the ARDL and factor-augmented AR models fall into t
 |:-----------------------|:-----------------------|:-----------------------|
 | **Funding** |  |  |
 | State tax revenue | State appropriations are a main funding source for public universities; budgets follow tax collections | Census QTAX, total state taxes, quarterly (`QTAXTOTALQTAXCAT3USNO`, FRED; vintages from ALFRED) |
-| NIH awards to higher education | Research grants pay postdocs, staff and graduate workers; 2025 cuts make this especially relevant | NIH award records, aggregated to monthly totals for higher-education institutions (`nih_highered_monthly.csv`) \[check source\] |
+| NIH awards to higher education | Research grants pay postdocs, staff and graduate workers; 2025 cuts make this especially relevant |  NIH ExPORTER project files, aggregated to monthly totals for higher-education institutions (`nih_highered_monthly.csv`) |
 | F-1 student visas | International students bring tuition revenue and fill student-worker positions | State Department monthly visa issuances (`f1_visas_monthly.csv`) |
 | **Labor market** |  |  |
 | JOLTS rates: openings, hires, quits, layoffs | Openings and hires lead employment; quits and layoffs signal tightening or cuts | BLS JOLTS, state and local government education (`jolts_state_local_education.csv`) |

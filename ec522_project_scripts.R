@@ -323,23 +323,13 @@ cv |>
   labs(title = "Forecast errors over the evaluation period",
        x = NULL, y = "Actual minus forecast (thousands of jobs)")
 
-# RMSE by calendar year, to back up the figure
+# RMSE by calendar year
 cv |>
   mutate(year = year(Month)) |>
   group_by(h, model, year) |>
   summarise(RMSE = sqrt(mean(e^2)), .groups = "drop") |>
   pivot_wider(names_from = year, values_from = RMSE) |>
   kable(digits = 1)
-
-
-# evaluation of interval forecasts
-
-cv |>
-  group_by(h, model) |>
-  summarise(coverage_80 = mean(actual >= lo80 & actual <= hi80),
-            coverage_95 = mean(actual >= lo95 & actual <= hi95),
-            .groups = "drop") |>
-  kable(digits = 2)
 
 
 # forecast combination
@@ -536,13 +526,7 @@ cv_rmse <- cv |>
 cv_rmse
 
 final_tbl |>
-  filter(h %in% c(1, 12)) |>
-  left_join(cv_rmse, by = "h") |>
-  transmute(Month, h, fc,
-            cv_lo80 = fc - 1.28 * rmse, cv_hi80 = fc + 1.28 * rmse,
-            cv_lo95 = fc - 1.96 * rmse, cv_hi95 = fc + 1.96 * rmse) |>
-  kable(digits = 1)
-
+  filter(h %in% c(1, 12)) 
 
 ### plot the final forecasts
 
@@ -639,12 +623,4 @@ big12 <- cv_rt |>
          Month <= yearmonth("2021 Dec")) |>
   pull(e_latest)
 fp <- function(p) ifelse(p < 0.001, "< 0.001", paste("=", round(p, 2)))
-
-
-
-
-
-
-
-
 
