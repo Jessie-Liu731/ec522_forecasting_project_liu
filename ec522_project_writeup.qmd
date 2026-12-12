@@ -1,6 +1,6 @@
 ---
 title: "Forecasting Employment at U.S. State-Government Education Institutions"
-subtitle: "EC 522 Forecasting Project, Fall 2026"
+subtitle: "EC 522 Economic Forecasting, Fall 2026"
 author: "Sijie Liu"
 date: today
 date-format: "MMMM D, YYYY"
@@ -18,8 +18,6 @@ execute:
   warning: false
   message: false
 ---
-
-**GitHub repo:** <https://github.com/Jessie-Liu731/ec522_forecasting_project_liu>
 
 ```{r}
 #| label: setup
@@ -67,7 +65,7 @@ The target is the monthly number of jobs at state-government educational institu
 
 There are mainly two potential users of the forecast. The first user is a workforce-planning director at a consulting firm that advises public universities on budgets and staffing. The forecast gives a sector benchmark: a client planning to expand hiring while the sector is expected to contract needs a stronger justification. The second user is APLU's government-relations department, which prepares testimony and funding requests for federal appropriations (NIH, NSF) and supports members in state budget debates. For them the forecast is a baseline for "normal" employment under current policy, against which each new monthly release can be judged.
 
-The forecasts in this report are at two horizons: **one month** (h = 1), the next release, and **twelve months** (h = 12), which matches the annual budget and appropriations cycle. The proposal also listed 24 months, which is dropped here, because it is less relevant in scenarios where the users' decisions are made on an annual cycle and a 24-month evaluation would leave only about two non-overlapping test periods after COVID, too few to judge accuracy in practice.
+The forecasts in this report are at two horizons: **one month** (h = 1), the next release, and **twelve months** (h = 12), which matches the annual budget and appropriations cycle. The proposal also listed 24 months, which is dropped here. This is because it is less relevant in scenarios where the users' decisions are made on an annual cycle and a 24-month evaluation would leave only about two non-overlapping test periods after COVID, too few to judge accuracy in practice.
 
 ### Data
 
