@@ -1,7 +1,7 @@
 ---
 title: "Forecasting Employment at U.S. State-Government Education Institutions"
 subtitle: "EC 522 Forecasting Project, Fall 2026"
-author: "YOUR NAME (code with data: github.com/YOUR-USERNAME/YOUR-REPO)"
+author: "Sijie Liu"
 date: today
 date-format: "MMMM D, YYYY"
 format:
@@ -18,6 +18,8 @@ execute:
   warning: false
   message: false
 ---
+
+**GitHub repo:** <https://github.com/Jessie-Liu731/ec522_forecasting_project_liu>
 
 ```{r}
 #| label: setup
@@ -226,13 +228,13 @@ emp |>
 
 Third, the series is non-stationary in levels but persistent in growth. The ACF of log employment (@fig-acf, left) decays very slowly, which is the sign of a trending series that must be differenced. After the seasonal difference (@fig-acf, right), the autocorrelations start high (about 0.87 at lag 1) and decline steadily to zero by about lag 8. This means that a year of strong growth tends to be followed by more of the same for several months. The ACF then turns negative around lag 12 (about -0.25).
 
-Because of these features, we need the four models to work with log employment, and all of them, in effect, forecast the year-over-year growth of the target variable and differ only in how. SNAIVE assumes the growth is zero. ARIMA chooses its own order of difference and transforms its forecasts back to thousands of jobs automatically. The ARDL and factor-augmented AR models forecast the growth directly. Since the function to estimate for ARDL and FA-AR models do not difference automatically, their forecasts are converted back by hand: employment in month t + h equals employment in the same month a year earlier times exp(forecast growth). Again, since the seasonal pattern returns through last year's actual value, all four models forecast the not-seasonally-adjusted level in thousands of jobs.
+Because of these features, we need the four models to work with log employment, and all of them, in effect, forecast the year-over-year growth of the target variable and differ only in how. SNAIVE assumes the growth is zero. ARIMA chooses its own order of difference and transforms its forecasts back to thousands of jobs automatically. The ARDL and factor-augmented AR models forecast the growth directly. Since the functions used to estimate the ARDL and FA-AR models do not difference automatically, their forecasts are converted back by hand: employment in month t + h equals employment in the same month a year earlier times exp(forecast growth). Again, since the seasonal pattern returns through last year's actual value, all four models forecast the not-seasonally-adjusted level in thousands of jobs.
 
 ##### The Four Chosen Models
 
 1.  **Benchmark: seasonal random walk (SNAIVE) model** The forecast for any month is the value in the same month a year earlier. Because the seasonal pattern is so obvious, this is the natural bar: it is what the calendar alone would predict, and any useful model must beat it. It has no parameters to estimate.
 
-2.  **Univariate: seasonal autoregressive integrated moving average (ARIMA) model** on log employment. It uses only the series' own past, which the ACF suggests is informative: a seasonal difference removes both the trend and seasonality, autoregressive terms capture the persistence of growth, and a seasonal moving-average term captures the negative autocorrelation at lag 12. Parameters are estimated by maximum likelihood, and the orders (p, d, q) (P, D, Q) are tuning choices made automatically by `ARIMA()`, with unit-root tests for the differencing and the AICc for the rest. They are re-selected at every origin in the cross-validation. On the full sample the model chosen is `r arima_order`, which includes exactly these elements.
+2.  **Univariate: seasonal autoregressive integrated moving average (ARIMA) model** on log employment. It uses only the series' own past, which the ACF suggests is informative: a seasonal difference removes both the trend and seasonality, autoregressive terms capture the persistence of growth, and a seasonal moving-average term captures the negative autocorrelation at lag 12. Parameters are estimated by maximum likelihood, and the orders (p, d, q) (P, D, Q) are tuning choices made automatically by `ARIMA()`, with unit-root tests for the differencing and the AICc for the rest. They are re-selected at every origin in the cross-validation. On the full sample the model chosen is `r arima_order`, which contains these elements.
 
 3.  **With predictors: autoregressive distributed lag (ARDL) model** Year-over-year growth at t + h is regressed on growth at t, which captures its persistence, on the eight predictor series (each lagged h + p) and on the COVID dummy. Because the trend's turning points are the hard part, the question is whether funding and labor-market indicators can anticipate them. This is a direct forecast with one regression per horizon, so no forecasts of the predictors are needed. The model is estimated by OLS that chooses parameters that minimize the sum of squared residuals, and I use one lag of each variable to keep it small (11 coefficients) relative to about 290 observations.
 
@@ -256,7 +258,7 @@ acc |>
 
 For one-month-ahead forecasts, ARIMA is the most accurate model (RMSE `r r1(pick(acc, 1, "arima", "RMSE"))`), cutting the benchmark's error by `r pct(1 - pick(acc, 1, "arima", "RMSE") / pick(acc, 1, "snaive", "RMSE"))`. The ARDL and the factor-augmented AR model are close behind. RMSE and MAE rank these two in a different order, but the gap between them is really small.
 
-For 12-months-ahead forecasts, ARIMA and the factor model tie on RMSE (`r r1(pick(acc, 12, "arima", "RMSE"))` and `r r1(pick(acc, 12, "fa", "RMSE"))`), about `r pct(1 - pick(acc, 12, "arima", "RMSE") / pick(acc, 12, "snaive", "RMSE"))` better than the benchmark, and ARIMA has a smaller MAE than the factor-augmented AR model. The ARDL has only a slightly smaller RMSE and a larger MAE than the benchmark SNAIVE model.
+For twelve-month-ahead forecasts, ARIMA and the factor model tie on RMSE (`r r1(pick(acc, 12, "arima", "RMSE"))` and `r r1(pick(acc, 12, "fa", "RMSE"))`), about `r pct(1 - pick(acc, 12, "arima", "RMSE") / pick(acc, 12, "snaive", "RMSE"))` better than the benchmark, and ARIMA has a smaller MAE than the factor-augmented AR model. The ARDL has only a slightly smaller RMSE and a larger MAE than the benchmark SNAIVE model.
 
 This suggests that the university-specific predictors and the macroeconomic information do not really contribute much to the forecast accuracy beyond the series' own history. But is the difference here significant?
 
@@ -391,7 +393,7 @@ cv |>
 
 For one-month-ahead forecasts, ARIMA has the lowest RMSE in five of the six years (the factor model is slightly better in 2026), and SNAIVE has the highest every year; errors for all models are largest in 2022–23. 
 
-For 12-months-ahead forecasts, the ranking changes from year to year. The ARDL and factor-augmented AR models, which include the COVID dummy, did far better than ARIMA for targets in late 2021, forecast during the pandemic (RMSE about 35 versus 75). SNAIVE was the most accurate in 2022, 2024 and 2025. Every model except ARIMA did worst in 2023 (ARIMA's worst year was late 2021), and ARIMA was clearly best in 2026 (21.9). This instability is one reason why no twelve-month difference is statistically significant.
+For twelve-month-ahead forecasts, the ranking changes from year to year. The ARDL and factor-augmented AR models, which include the COVID dummy, did far better than ARIMA for targets in late 2021, forecast during the pandemic (RMSE about 35 versus 75). SNAIVE was the most accurate in 2022, 2024 and 2025. Every model except ARIMA did worst in 2023 (ARIMA's worst year was late 2021), and ARIMA was clearly best in 2026 (21.9). This instability is one reason why no twelve-month difference is statistically significant.
 
 
 ### Robustness Check: TS-CV Using Real-time Vintage Data
@@ -414,7 +416,7 @@ rt_acc |>
                       "RT vs. first release", "RT vs. revised (2023–)"))
 ```
 
-The real-time results generally support the report's main conclusions. At one month, ARIMA remains clearly better than the seasonal random walk, and its advantage is largest against the real-time first-released data that users at the time usually see: its errors there are less than half those of the benchmark. The overall rise in its real-time errors comes mostly from the large downward revision of the early-2022 data, which no model could have anticipated, rather than from a weaker model. At twelve months, the real-time results reinforce the caution in the main report. Over the full test period ARIMA does worse than "same month last year", because its forecasts made during the pandemic extrapolated the 2020 collapse, a turning point it could not foresee. After 2021–22 it is again somewhat more accurate than the benchmark, but not significantly so, just as in the main evaluation. The practical implication is unchanged: the one-month-ahead forecast can be relied on, while the 12-months-ahead forecast should be read through its range. 
+The real-time results generally support the report's main conclusions. At one month, ARIMA remains clearly better than the seasonal random walk, and its advantage is largest against the real-time first-released data that users at the time usually see: its errors there are less than half those of the benchmark. The overall rise in its real-time errors comes mostly from the large downward revision of the early-2022 data, which no model could have anticipated, rather than from a weaker model. At twelve months, the real-time results reinforce the caution in the main report. Over the full test period ARIMA does worse than "same month last year", because its forecasts made during the pandemic extrapolated the 2020 collapse, a turning point it could not foresee. After 2021–22 it is again somewhat more accurate than the benchmark, but not significantly so, just as in the main evaluation. The practical implication is unchanged: the one-month-ahead forecast can be relied on, while the twelve-month-ahead forecast should be read along with its range. 
 
 
 ### Model Details and Estimated Parameters in the Final Forecast 
@@ -425,4 +427,4 @@ The real-time results generally support the report's main conclusions. At one mo
 fit_uni |> select(arima) |> tidy() |> kable(digits = 3)
 ```
 
-On the full sample, `ARIMA()` selects `r arima_order`. The model takes a seasonal difference, so it describes year-over-year growth of log employment, which is appropriate because the seasonal factors in @fig-decomp have barely changed over the sample.The AR(1) coefficient (0.80) shows strong persistence in growth, and the seasonal MA coefficient (-0.68) is large and precisely estimated, matching the negative autocorrelation at lag 12 in @fig-acf. The first MA term is also significant (0.16, p = 0.03), while the second MA term (p = 0.09) and the seasonal AR term (p = 0.18) are not significant individually. The orders are chosen by the AICc for forecasting accuracy, not by individual significance.
+On the full sample, `ARIMA()` selects `r arima_order`. The model takes a seasonal difference, so it describes year-over-year growth of log employment, which is appropriate because the seasonal factors in @fig-decomp have barely changed over the sample. The AR(1) coefficient (0.80) shows strong persistence in growth, and the seasonal MA coefficient (-0.68) is large and precisely estimated, matching the negative autocorrelation at lag 12 in @fig-acf. The first MA term is also significant (0.16, p = 0.03), while the second MA term (p = 0.09) and the seasonal AR term (p = 0.18) are not significant individually. The orders are chosen by the AICc for forecasting accuracy, not by individual significance.
